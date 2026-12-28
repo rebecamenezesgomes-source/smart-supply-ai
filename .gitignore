@@ -1,0 +1,32 @@
+# Ambiente virtual
+venv/
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Sistema operacional
+.DS_Store
+
+# Banco de dados local
+*.db
+*.sqlite
+
+# Arquivos temporários
+.ipynb_checkpoints/
+.pytest_cache/
+
+# Credenciais
+.env
+
+
+# macOS
+.DS_Store
+
+# Relatórios temporários
+*.log
+
+# Ambientes e caches adicionais
+.pytest_cache/
+.mypy_cache/

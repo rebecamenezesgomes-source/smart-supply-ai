@@ -4,129 +4,108 @@ from pathlib import Path
 
 DB_PATH = Path("data/smart_supply.db")
 
-
-def get_connection():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-    connection = sqlite3.connect(DB_PATH)
-    connection.execute("PRAGMA foreign_keys = ON")
-
-    return connection
+from contextlib import contextmanager
 
 
-def create_tables():
-    with get_connection() as connection:
+@contextmanager
+def get_connection(db_path=None):
+    """
+    Gerencia conexões com o banco SQLite.
 
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS products (
-                sku TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                category TEXT NOT NULL,
-                unit_price REAL NOT NULL
+    Permite utilizar o banco principal ou um banco
+    específico para testes.
+    """
+
+    path = Path(db_path) if db_path is not None else DB_PATH
+
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Banco de dados não encontrado: {path}"
+        )
+
+    connection = sqlite3.connect(str(path))
+
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+
+        with connection:
+            yield connection
+
+    finally:
+        connection.close()
+
+def migrate_database(db_path=None):
+    """
+    Atualiza a estrutura do banco de dados.
+
+    Por padrão, utiliza o banco principal do projeto.
+    Também permite executar migrações em bancos de teste.
+    """
+
+    path = Path(db_path) if db_path is not None else DB_PATH
+
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Banco de dados não encontrado: {path}"
+        )
+
+    connection = sqlite3.connect(str(path))
+
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+
+        with connection:
+
+            cursor = connection.execute(
+                "PRAGMA table_info(inventory_movements)"
             )
-        """)
 
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS simulation_runs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                start_date TEXT NOT NULL,
-                days INTEGER NOT NULL,
-                seed INTEGER,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
+            existing_columns = {
+                row[1] for row in cursor.fetchall()
+            }
 
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS inventory_movements (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id INTEGER NOT NULL,
-                sku TEXT NOT NULL,
-                date TEXT NOT NULL,
-                demand_units INTEGER NOT NULL,
-                units_sold INTEGER NOT NULL,
-                lost_sales_units INTEGER NOT NULL,
-                opening_stock INTEGER NOT NULL,
-                inbound_units INTEGER NOT NULL,
-                closing_stock INTEGER NOT NULL,
-                promotion INTEGER NOT NULL,
-                stockout INTEGER NOT NULL,
+            new_columns = {
+                "unit_price": "REAL",
+                "lead_time_days": "INTEGER",
+                "order_placed_units": "INTEGER"
+            }
 
-                FOREIGN KEY (run_id)
-                    REFERENCES simulation_runs(id),
+            for column, data_type in new_columns.items():
 
-                FOREIGN KEY (sku)
-                    REFERENCES products(sku),
+                if column not in existing_columns:
+                    sql = (
+                        "ALTER TABLE inventory_movements "
+                        f"ADD COLUMN {column} {data_type}"
+                    )
 
-                UNIQUE (run_id, sku, date)
-            )
-        """)
+                    connection.execute(sql)
+                    print(f"Coluna adicionada: {column}")
 
-    print("Banco de dados inicializado com sucesso!")
+            connection.execute("""
+                UPDATE inventory_movements
+                SET unit_price = (
+                    SELECT products.unit_price
+                    FROM products
+                    WHERE products.sku =
+                        inventory_movements.sku
+                )
+                WHERE unit_price IS NULL
+            """)
+
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS
+                idx_movements_date_sku
+                ON inventory_movements(date, sku)
+            """)
+
+            connection.execute("PRAGMA user_version = 2")
+
+        print("Migração concluída com sucesso!")
+
+    finally:
+        connection.close()
+
+
 if __name__ == "__main__":
-    create_tables()
+    migrate_database()
 
-def save_simulation(records, start_date, days, seed):
-    if not records:
-        raise ValueError("Não existem registros para salvar.")
-
-    with get_connection() as connection:
-        # 1. Cadastrar ou atualizar os produtos
-        products = {}
-
-        for record in records:
-            products[record["sku"]] = (
-                record["sku"],
-                record["product"],
-                record["category"],
-                record["unit_price"]
-            )
-
-        connection.executemany("""
-            INSERT INTO products (sku, name, category, unit_price)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(sku) DO UPDATE SET
-                name = excluded.name,
-                category = excluded.category,
-                unit_price = excluded.unit_price
-        """, list(products.values()))
-
-        # 2. Registrar a execução da simulação
-        cursor = connection.execute("""
-            INSERT INTO simulation_runs (start_date, days, seed)
-            VALUES (?, ?, ?)
-        """, (str(start_date), days, seed))
-
-        run_id = cursor.lastrowid
-
-        # 3. Preparar e inserir as movimentações
-        movements = [
-            (
-                run_id,
-                record["sku"],
-                record["date"],
-                record["demand_units"],
-                record["units_sold"],
-                record["lost_sales_units"],
-                record["opening_stock"],
-                record["inbound_units"],
-                record["closing_stock"],
-                int(record["promotion"]),
-                int(record["stockout"])
-            )
-            for record in records
-        ]
-
-        connection.executemany("""
-            INSERT INTO inventory_movements (
-                run_id, sku, date, demand_units,
-                units_sold, lost_sales_units,
-                opening_stock, inbound_units,
-                closing_stock, promotion, stockout
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, movements)
-
-    print(f"Simulação {run_id} salva com sucesso!")
-    print(f"Movimentações inseridas: {len(records)}")
-
-    return run_id

@@ -90,7 +90,7 @@ Os gráficos gerados são armazenados em `reports/figures/`.
 Clone o repositório e entre na pasta do projeto:
 
 ```bash
-git clone URL_DO_REPOSITORIO
+git clone https://github.com/rebecamenezesgomes-source/smart-supply-ai.git
 cd smart-supply-ai
 ```
 
